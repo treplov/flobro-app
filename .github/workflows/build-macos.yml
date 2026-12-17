@@ -21,7 +21,8 @@ permissions:
 
 jobs:
   build:
-    runs-on: macos-latest
+    # macOS arm64 runners were queued out on capacity; Intel can build universal too.
+    runs-on: macos-15-intel
     steps:
       - uses: actions/checkout@v5
 
