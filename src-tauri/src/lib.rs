@@ -446,6 +446,57 @@ async fn show_launcher(app: AppHandle) -> Result<(), String> {
     Ok(())
 }
 
+/* ---------------------------- global hotkey -----------------------------
+ * Cmd+D (Ctrl+D on Windows/Linux) works from any app. If a Flobro window has
+ * focus, every Flobro window is hidden and focus goes back to the previous
+ * app. Otherwise all float windows come back into view (un-minimized) and the
+ * newest one gets focus; with no floats open, the launcher is shown. */
+#[cfg(desktop)]
+fn toggle_from_hotkey(app: &AppHandle) {
+    let windows = app.webview_windows();
+    let any_focused = windows.values().any(|w| w.is_focused().unwrap_or(false));
+
+    if any_focused {
+        for win in windows.values() {
+            let _ = win.hide();
+        }
+        #[cfg(target_os = "macos")]
+        let _ = app.hide();
+        return;
+    }
+
+    #[cfg(target_os = "macos")]
+    let _ = app.show();
+
+    let mut floats: Vec<(u32, WebviewWindow)> = windows
+        .iter()
+        .filter_map(|(label, win)| {
+            label
+                .strip_prefix("float-")
+                .and_then(|n| n.parse::<u32>().ok())
+                .map(|n| (n, win.clone()))
+        })
+        .collect();
+    floats.sort_by_key(|(n, _)| *n);
+
+    if floats.is_empty() {
+        if let Some(launcher) = app.get_webview_window("launcher") {
+            let _ = launcher.unminimize();
+            let _ = launcher.show();
+            let _ = launcher.set_focus();
+        }
+        return;
+    }
+
+    for (_, win) in &floats {
+        let _ = win.unminimize();
+        let _ = win.show();
+    }
+    if let Some((_, newest)) = floats.last() {
+        let _ = newest.set_focus();
+    }
+}
+
 /* ------------------------------ deep links ------------------------------ */
 
 /// Handles flobro://open?url=<encoded> links coming from the Chrome
@@ -691,6 +742,38 @@ pub fn run() {
             let _ = save_settings(handle.clone(), settings.clone());
 
             track(&handle, "app_opened", None);
+
+            // Global Cmd+D / Ctrl+D: bring Flobro into view from any app, or
+            // hide it again when it already has focus.
+            #[cfg(desktop)]
+            {
+                use tauri_plugin_global_shortcut::{
+                    Code, GlobalShortcutExt, Modifiers, Shortcut, ShortcutState,
+                };
+                #[cfg(target_os = "macos")]
+                let mods = Modifiers::SUPER;
+                #[cfg(not(target_os = "macos"))]
+                let mods = Modifiers::CONTROL;
+
+                app.handle().plugin(
+                    tauri_plugin_global_shortcut::Builder::new()
+                        .with_handler(move |app, shortcut, event| {
+                            if event.state == ShortcutState::Pressed
+                                && shortcut.matches(mods, Code::KeyD)
+                            {
+                                toggle_from_hotkey(app);
+                            }
+                        })
+                        .build(),
+                )?;
+                if let Err(e) = app
+                    .global_shortcut()
+                    .register(Shortcut::new(Some(mods), Code::KeyD))
+                {
+                    // Another app may already own the combo; Flobro still runs.
+                    track_error(&handle, "global_shortcut", &e.to_string());
+                }
+            }
 
             #[cfg(target_os = "macos")]
             {
